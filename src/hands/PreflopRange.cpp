@@ -8,6 +8,7 @@
 #include <cassert>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>   // downstream patch (shoal): std::logic_error, below
 #include <string>
 #include <vector>
 
@@ -202,12 +203,37 @@ PreflopRange::PreflopRange(std::string string_range) : preflop_combos{} {
 
     if (trimmed.empty()) continue;
 
+    // --- downstream patch (shoal): honour the weight after ':' ---------------
+    // This block previously threw the weight away: it truncated the token at
+    // the ':' and called parse_token(trimmed, 1.0f), so "AKo:0.5" was solved as
+    // "AKo" at full weight and every mixed range reached the trainer wider than
+    // it was written. The weight plumbing below this point was already complete
+    // -- parse_token / parse_range / add_* / PreflopCombo::probability, and on
+    // through PreflopRangeManager, RiverRangeManager, BestResponse and
+    // Isomorphism -- so only this caller was wrong.
+    //
+    // A weight that is not a number in (0, 1] drops the token, which is how
+    // parse_token already treats a token whose rank it cannot resolve. A weight
+    // of 0 is a hand that is not in the range, and a whole range of them would
+    // divide by zero in PreflopRangeManager::set_rel_probabilities.
+    // -------------------------------------------------------------------------
+    float weight = 1.0f;
     size_t colon_pos = trimmed.find(':');
     if (colon_pos != std::string::npos) {
+      const std::string weight_text = trimmed.substr(colon_pos + 1);
       trimmed = trimmed.substr(0, colon_pos);
+      try {
+        size_t consumed = 0;
+        weight = std::stof(weight_text, &consumed);
+        if (consumed != weight_text.size()) continue;  // trailing junk
+      } catch (const std::logic_error &) {
+        continue;                                      // empty, or not a number
+      }
+      if (!(weight > 0.0f && weight <= 1.0f)) continue;
     }
 
-    parse_token(trimmed, 1.0f);
+    parse_token(trimmed, weight);
+    // --- end downstream patch ------------------------------------------------
   }
 
   num_hands = preflop_combos.size();
