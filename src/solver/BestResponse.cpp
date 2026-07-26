@@ -38,6 +38,60 @@ float BestResponse::get_best_response_ev(
     }
   }
 
+  // ---- DOWNSTREAM PATCH (shoal) -- not upstream; keep across rebases --------
+  //
+  // The result is divided by the wrong denominator, and the error is on the
+  // scale of a whole range.
+  //
+  // best_response() is seeded with get_initial_reach_probs(villain), which
+  // divides villain's weights by their own total. So the counterfactual value
+  // it returns for hero hand h is
+  //
+  //     cfv_h = sum over villain hands v of  (p_v / P_V) * E[u | h, v]
+  //
+  // with P_V the total weight of villain's board-unblocked combos. Hero's EV in
+  // chips for holding h is that divided by the villain mass compatible with h,
+  //
+  //     w_h = sum over v not blocking h of  p_v / P_V ,
+  //
+  // and hero's overall best-response EV is the average of cfv_h / w_h under the
+  // distribution over hero's hands that card removal actually implies, which is
+  // proportional to p_h * w_h -- the fork's own `rel_probability`. The w_h then
+  // cancels:
+  //
+  //     EV = sum(p_h * cfv_h) / sum(p_h * w_h)
+  //
+  // The numerator is `weighted_cfv_sum` below, unchanged. The denominator is
+  // sum(p_h * w_h) = num_combinations / P_V, because num_combinations is
+  // sum over disjoint pairs of p_h * p_v.
+  //
+  // Dividing by num_combinations itself -- a numerator on the scale of one
+  // hand's EV over a denominator on the scale of a range squared -- under-reports
+  // by exactly P_V, and by a *different* factor for each player whenever the two
+  // ranges differ in size, so get_exploitability's (oop + ip) / 2 was combining
+  // two differently-scaled numbers rather than merely a scaled one.
+  //
+  // Verified analytically: AA against 33 on Ks Qh 7d 4c 2s for a one-chip stack
+  // in a pot of 10 is a four-node game whose every terminal pays a known amount.
+  // After one iteration, with DCFR's uniform first average strategy, hand
+  // arithmetic gives 1.375 chips, or 13.75% of the pot; this returns it, and the
+  // unpatched code returned 2.2917% = 13.75 / 6, the six combos of 33.
+  // engine/tests/test_exploitability.cpp is that case.
+  double villain_weight_sum = 0.0;
+  for (int v = 0; v < m_num_villain_hands; ++v) {
+    if (CardUtility::overlap_mask(villain_combos[v], board_mask))
+      continue;
+    villain_weight_sum += static_cast<double>(villain_combos[v].probability);
+  }
+
+  // A board that blocks every combo of either range leaves nothing to price. The
+  // unpatched code divided by zero here and returned inf or NaN, which then
+  // propagated into the exploitability the caller reports and the early stop
+  // reads.
+  if (num_combinations <= 0.0 || villain_weight_sum <= 0.0)
+    return 0.0f;
+  // ---- end downstream patch -------------------------------------------------
+
   auto preflop_combo_evs{best_response(
       node, m_prm.get_initial_reach_probs(villain, board), board)};
 
@@ -49,7 +103,8 @@ float BestResponse::get_best_response_ev(
     }
   }
 
-  float ev = static_cast<float>(weighted_cfv_sum / num_combinations);
+  float ev = static_cast<float>(weighted_cfv_sum * villain_weight_sum /
+                                num_combinations);
 
   return ev;
 }
