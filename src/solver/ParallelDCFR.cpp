@@ -75,8 +75,21 @@ void ParallelDCFR::reset_cumulative_strategies(Node *const node) {
   }
 }
 
+// SHOAL DOWNSTREAM PATCH: how often exploitability is measured is a parameter.
+//
+// Upstream computed `exploit_interval = iterations / 5` inside the loop, so
+// exploitability existed at exactly five points -- 20/40/60/80/100% of the cap
+// -- and `min_exploit` could therefore only fire at one of those five. That
+// couples two settings that have nothing to do with each other: raising the cap
+// to buy a solve that cannot converge more room also coarsens where a solve that
+// can converge is allowed to stop. A caller passing 500 to mean "spend up to
+// 500" silently also said "and never stop between 100 and 200".
+//
+// `exploit_interval <= 0` keeps the upstream `iterations / 5`, so every existing
+// caller is unaffected.
 void ParallelDCFR::train(Node *root, const int iterations,
-                         const float min_exploit, ProgressCallback progress_cb) {
+                         const float min_exploit, ProgressCallback progress_cb,
+                         const int exploit_interval_param) {
   int thread_count = (m_thread_count > 0) ? m_thread_count : std::thread::hardware_concurrency();
   tbb::global_control c{tbb::global_control::max_allowed_parallelism,
                         static_cast<size_t>(thread_count)};
@@ -89,6 +102,12 @@ void ParallelDCFR::train(Node *root, const int iterations,
   auto hero_reach_probs{m_prm.get_initial_reach_probs(1, m_init_board)};
   auto villain_reach_probs{m_prm.get_initial_reach_probs(2, m_init_board)};
 
+  // SHOAL DOWNSTREAM PATCH: resolved once, ahead of the loop, instead of being
+  // recomputed from `iterations` on every pass.
+  int exploit_interval =
+      (exploit_interval_param > 0) ? exploit_interval_param : iterations / 5;
+  if (exploit_interval < 1) exploit_interval = 1;
+
   for (int i{1}; i <= iterations; ++i) {
     DCFR::precompute_discounts(i);
 
@@ -98,8 +117,6 @@ void ParallelDCFR::train(Node *root, const int iterations,
         villain_reach_probs, hero_reach_probs);
 
     float exploit = -1.0f;
-    int exploit_interval = iterations / 5;
-    if (exploit_interval < 1) exploit_interval = 1;
 
     if (i % exploit_interval == 0 && i != 0) {
       exploit = m_brm.get_exploitability(

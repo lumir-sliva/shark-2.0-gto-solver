@@ -38,7 +38,12 @@ public:
   void load_trainer_modules(Node *const node);
   void precompute_combo_mappings();
   void reset_cumulative_strategies(Node *const node);
-  void train(Node *root, const int iterations, const float min_explot = -1.0, ProgressCallback progress_cb = nullptr);
+  // SHOAL DOWNSTREAM PATCH: `exploit_interval` is a parameter rather than the
+  // hardcoded `iterations / 5` in train(). 0 keeps the upstream behaviour. See
+  // ParallelDCFR::train for why the hardcoded value was a problem.
+  void train(Node *root, const int iterations, const float min_explot = -1.0,
+             ProgressCallback progress_cb = nullptr,
+             const int exploit_interval = 0);
 
   void cfr(const int hero, const int villain, Node *root,
            const int iteration_count,
